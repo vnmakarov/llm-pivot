@@ -74,9 +74,12 @@ type Engine struct {
 // Config is the whole persisted state of llm-pivot.
 type Config struct {
 	// RouterInterface accepts the obsolete setting when loading older files.
-	RouterInterface     string    `yaml:"router_interface,omitempty" json:"-"`
-	MonitorPort         int       `yaml:"monitor_port" json:"monitor_port"`
-	RouterPort          int       `yaml:"router_port" json:"router_port"`
+	RouterInterface string `yaml:"router_interface,omitempty" json:"-"`
+	MonitorPort     int    `yaml:"monitor_port" json:"monitor_port"`
+	RouterPort      int    `yaml:"router_port" json:"router_port"`
+	// EmbedPort serves the running engine's own page at its origin, for
+	// monitor: embed. Zero keeps the same-origin /engine/ prefix instead.
+	EmbedPort           int       `yaml:"embed_port,omitempty" json:"embed_port"`
 	Host                string    `yaml:"host,omitempty" json:"host"`
 	StartupTimeout      int       `yaml:"startup_timeout_seconds,omitempty" json:"startup_timeout_seconds"`
 	GracefulStopTimeout int       `yaml:"graceful_stop_timeout_seconds,omitempty" json:"graceful_stop_timeout_seconds"`
@@ -111,6 +114,7 @@ func (c *Config) Clone() *Config {
 		RouterInterface:     c.RouterInterface,
 		MonitorPort:         c.MonitorPort,
 		RouterPort:          c.RouterPort,
+		EmbedPort:           c.EmbedPort,
 		Host:                c.Host,
 		StartupTimeout:      c.StartupTimeout,
 		GracefulStopTimeout: c.GracefulStopTimeout,
@@ -358,6 +362,17 @@ func (c *Config) Validate() error {
 	if c.MonitorPort == c.RouterPort {
 		return fmt.Errorf("monitor_port and router_port are both %d: they must differ", c.MonitorPort)
 	}
+	if c.EmbedPort != 0 {
+		if err := validPort("embed_port", c.EmbedPort); err != nil {
+			return err
+		}
+		if c.EmbedPort == c.MonitorPort {
+			return fmt.Errorf("embed_port and monitor_port are both %d: they must differ", c.EmbedPort)
+		}
+		if c.EmbedPort == c.RouterPort {
+			return fmt.Errorf("embed_port and router_port are both %d: they must differ", c.EmbedPort)
+		}
+	}
 
 	engineNames := map[string]bool{}
 	modelOwner := map[string]string{}
@@ -380,6 +395,9 @@ func (c *Config) Validate() error {
 		}
 		if e.Port == c.RouterPort {
 			return fmt.Errorf("%s uses port %d which is the router_port", where, e.Port)
+		}
+		if c.EmbedPort != 0 && e.Port == c.EmbedPort {
+			return fmt.Errorf("%s uses port %d which is the embed_port", where, e.Port)
 		}
 		if e.Command == "" {
 			return fmt.Errorf("%s has an empty command", where)
@@ -504,8 +522,11 @@ const defaultConfigYAML = `# llm-pivot configuration.
 #
 # monitor_port  port of the monitoring / settings web page
 # router_port   API port forwarded to the running engine
+# embed_port    port serving the running engine's own page (0 = off, the
+#               page is then proxied under /engine/ on monitor_port)
 monitor_port: 8061
 router_port: 8078
+embed_port: 0
 host: 127.0.0.1
 
 # How long to wait for a freshly started engine to answer, how long to

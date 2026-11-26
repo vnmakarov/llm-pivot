@@ -83,6 +83,7 @@ func main() {
 	mgr := NewManager(cfg)
 	monitorSrv := NewReloadable("monitor", nil)
 	routerSrv := NewReloadable("router", NewRouter(mgr))
+	embedSrv := NewReloadable("embed", NewEmbedProxy(mgr))
 
 	// The API can move both listeners when the ports are edited on the page.
 	rebind := func(h string, mp, rp int) {
@@ -100,6 +101,19 @@ func main() {
 				mgr.Log().System(fmt.Sprintf("✗ cannot move the router to port %d: %v", rp, err))
 			}
 		}
+		ep := mgr.Config().EmbedPort
+		if eh, eport := embedSrv.Addr(); eh != h || eport != ep {
+			if ep <= 0 {
+				if eport != 0 {
+					embedSrv.Close()
+					log.Printf("engine page listener closed")
+				}
+			} else if err := embedSrv.Bind(h, ep); err != nil {
+				log.Printf("cannot open the engine page on %s: %v",
+					net.JoinHostPort(h, strconv.Itoa(ep)), err)
+				mgr.Log().System(fmt.Sprintf("✗ cannot open the engine page on embed_port %d: %v", ep, err))
+			}
+		}
 	}
 	monitorSrv.handler = NewAPI(mgr, rebind)
 
@@ -110,10 +124,20 @@ func main() {
 		monitorSrv.Close()
 		die("cannot listen on the router port: %v", err)
 	}
+	if cfg.EmbedPort > 0 {
+		if err := embedSrv.Bind(cfg.Host, cfg.EmbedPort); err != nil {
+			monitorSrv.Close()
+			routerSrv.Close()
+			die("cannot listen on the embed port: %v", err)
+		}
+	}
 
 	mgr.Log().System(fmt.Sprintf("llm-pivot %s started; configuration %s", Version, cfg.Path()))
 	mgr.Log().System(fmt.Sprintf("monitor page on port %d, API router on port %d",
 		cfg.MonitorPort, cfg.RouterPort))
+	if cfg.EmbedPort > 0 {
+		mgr.Log().System(fmt.Sprintf("engine pages (monitor: embed) on port %d", cfg.EmbedPort))
+	}
 	// The page would otherwise show a value that is nowhere in the file.
 	if over := cfg.overridden(); len(over) > 0 {
 		mgr.Log().System(fmt.Sprintf("%s overridden on the command line for this run; %s keeps its own value",
@@ -160,6 +184,7 @@ signals:
 
 	monitorSrv.Close()
 	routerSrv.Close()
+	embedSrv.Close()
 	mgr.Shutdown() // never leave an engine behind
 	log.Printf("stopped")
 }

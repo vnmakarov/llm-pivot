@@ -380,3 +380,50 @@ func TestNormalizeKeepsAHandBuiltPort(t *testing.T) {
 		t.Errorf("the file layer was not seeded: %+v", c.file)
 	}
 }
+
+func TestEmbedPortMustDifferFromTheOtherPorts(t *testing.T) {
+	body := func(embed string) string {
+		return fmt.Sprintf(`monitor_port: 8061
+router_port: 8078
+embed_port: %s
+engines:
+  - name: e
+    port: 8080
+    command: /bin/true
+`, embed)
+	}
+	for _, c := range []struct{ embed, want string }{
+		{"8061", "monitor_port"},
+		{"8078", "router_port"},
+		{"8080", "embed_port"},
+		{"70000", "embed_port"},
+	} {
+		if _, err := LoadConfig(writeCfg(t, body(c.embed))); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("embed_port %s: got %v, want mention of %q", c.embed, err, c.want)
+		}
+	}
+	if _, err := LoadConfig(writeCfg(t, body("8063"))); err != nil {
+		t.Errorf("a distinct embed_port was rejected: %v", err)
+	}
+}
+
+func TestEmbedPortSurvivesSave(t *testing.T) {
+	p := writeCfg(t, `monitor_port: 8061
+router_port: 8078
+embed_port: 8063
+`)
+	cfg, err := LoadConfig(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := LoadConfig(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.EmbedPort != 8063 {
+		t.Errorf("embed_port after save/load = %d, want 8063", again.EmbedPort)
+	}
+}

@@ -345,7 +345,7 @@ function renderSettings() {
     <p class="card-sub">Ports are reopened immediately after saving. Changing the
        monitor port reloads this page on the new address.</p>
     ${bannerHTML()}
-    <div class="grid2">
+    <div class="grid3">
       <div class="field">
         <label>Monitor port <span class="hint">— this page</span></label>
         <input type="number" id="f-monitor-port" min="1" max="65535" value="${esc(c.monitor_port)}">
@@ -354,8 +354,14 @@ function renderSettings() {
         <label>Router port <span class="hint">— API requests</span></label>
         <input type="number" id="f-router-port" min="1" max="65535" value="${esc(c.router_port)}">
       </div>
+      <div class="field">
+        <label>Embed port <span class="hint">— engine pages, 0 = off</span></label>
+        <input type="number" id="f-embed-port" min="0" max="65535" value="${esc(c.embed_port)}">
+      </div>
     </div>
-    <p class="card-sub">The router detects OpenAI and Anthropic requests automatically.</p>
+    <p class="card-sub">The router detects OpenAI and Anthropic requests automatically.
+       With an embed port, an engine page is framed from its own origin there; without
+       one it is proxied under <code>/engine/</code> on the monitor port.</p>
     <div class="grid3">
       <div class="field">
         <label>Bind address</label>
@@ -392,6 +398,7 @@ function renderSettings() {
     const body = {
       monitor_port: num('f-monitor-port'),
       router_port: num('f-router-port'),
+      embed_port: num('f-embed-port') || 0,
       host: $('f-host').value.trim() || '127.0.0.1',
       startup_timeout_seconds: num('f-startup'),
       graceful_stop_timeout_seconds: num('f-stop'),
@@ -887,14 +894,22 @@ function renderMonitor() {
    names the engine on llm-pivot's loopback, and a browser resolves it
    against its own machine instead - so viewed from anywhere but the
    llm-pivot box it framed the wrong host entirely, or nothing at all.
-   llm-pivot proxies the page under /engine/, which is same-origin with
-   this one and therefore reachable by definition. The path and fragment
-   are kept so that monitor_url can still point into the page. */
-function embedSrc(monitorURL) {
+   With an embed port the page is served by its own listener on this
+   machine's host name, so the engine keeps its own paths: a single-page
+   app reads the address bar, and its full-page navigations cannot be
+   wrapped. Without one, llm-pivot proxies the page under /engine/, which
+   keeps relative links working but cannot hold such an app. The path and
+   fragment are kept either way so that monitor_url can still point into
+   the page. */
+function embedSrc(monitorURL, embedPort) {
   if (!monitorURL) return '';
   try {
     const u = new URL(monitorURL, location.href);
-    return '/engine' + u.pathname + u.search + u.hash;
+    const rest = u.pathname + u.search + u.hash;
+    if (embedPort) {
+      return location.protocol + '//' + location.hostname + ':' + embedPort + rest;
+    }
+    return '/engine' + rest;
   } catch (e) {
     return '';
   }
@@ -902,7 +917,7 @@ function embedSrc(monitorURL) {
 
 function renderEmbed(st) {
   const frame = $('embedview');
-  const want = embedSrc(st.monitor_url);
+  const want = embedSrc(st.monitor_url, (S.cfg || {}).embed_port);
   if (frame.dataset.src === want) return;
   frame.dataset.src = want;
   if (want) {

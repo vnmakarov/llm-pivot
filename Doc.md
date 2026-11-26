@@ -230,25 +230,51 @@ engine and model options.
 **↻** button and **Open ↗**.
 
 URL fragments such as `#monitor` work in `embed` mode. In `http` mode,
-llm-pivot fetches the URL server-side, where fragments have no effect. An
-engine that sends `X-Frame-Options: DENY` cannot be framed; use `http` or
-**Open ↗**.
-
-In `embed` mode, llm-pivot proxies `monitor_url` through `/engine/` on the
-monitor port. The browser only needs access to that port. This also lets a
-remote browser view an engine page hosted on the llm-pivot machine's loopback
-interface. The URL may point to any address reachable from that machine.
+llm-pivot fetches the URL server-side, where fragments have no effect.
 
 The frame loads once the engine is `running`. While it starts, the frame shows
-a waiting message. Check **Process output** for startup logs.
+a waiting message. Check **Process output** for startup logs. The URL may
+point to any address reachable from the llm-pivot machine.
 
-Everything below `/engine/` is forwarded, so a page built from relative links
-works unchanged. A page that loads sub-resources by absolute path (`/app.js`)
-does not: those escape the prefix and hit llm-pivot's own page instead.
+An `embed` page is served in one of two ways.
+
+**With `embed_port` set** (recommended for any page that is a single-page
+app), llm-pivot opens a second listener there, on the same bind address, and
+serves the running engine's page at its origin root. The frame loads
+`http://<the monitor page's hostname>:<embed_port>/…`, so the page keeps its
+own absolute paths, its address bar and its full-page navigations. A browser
+viewing llm-pivot remotely needs to reach this port too. Only the headers that
+forbid framing are removed: `X-Frame-Options` is dropped, and just the
+`frame-ancestors` directive is removed from `Content-Security-Policy`.
+
+**With `embed_port: 0`**, llm-pivot proxies `monitor_url` through `/engine/`
+on the monitor port, same-origin with the page. This works for pages built
+from relative links, and the browser only needs the monitor port. Pages that
+would otherwise escape the prefix are adapted as the response passes through:
+
+- `X-Frame-Options` and `frame-ancestors` are removed as above.
+- Root-absolute URLs in the document (`/assets/app.js`, `/api/...`), in its
+  stylesheets and in `style` attributes are rewritten to `/engine/...`, which
+  the proxy forwards back to the engine. Redirects are rewritten the same way.
+- A small script is injected ahead of the page's own scripts. It maps the
+  addresses an app invents at run time — `fetch`, `XMLHttpRequest`,
+  `EventSource`, `WebSocket`, `sendBeacon`, URL-bearing element properties and
+  `history.pushState`/`replaceState` — under the prefix, and also rescues
+  absolute URLs that name the engine's own origin. The script is loaded from
+  `/engine/__llm_pivot_frame.js`, which llm-pivot answers itself.
+
+A prefix still cannot hold a single-page app: `window.location.href = …` is a
+full navigation no script can wrap, and on reload the router reads the
+prefixed address bar. Such an app leaves `/engine/` for a path llm-pivot does
+not serve, and the frame shows `404 page not found`. That is what
+`embed_port` is for.
 
 ```yaml
-monitor: embed
-monitor_url: http://127.0.0.1:{{port}}/#monitor
+embed_port: 8063            # global; 0 = proxy pages under /engine/
+engines:
+  - name: unsloth
+    monitor: embed
+    monitor_url: http://127.0.0.1:{{port}}/
 ```
 
 ### Starting, stopping, restarting
@@ -568,7 +594,8 @@ engines:
 |---------------------------------|-------------|--------------------------------------------|
 | `monitor_port`                  | `8061`      | web page port                              |
 | `router_port`                   | `8078`      | OpenAI and Anthropic API port                                |
-| `host`                          | `127.0.0.1` | bind address for both ports                |
+| `embed_port`                    | `0`         | serves the running `embed` engine's page at its own origin; `0` = proxy it under `/engine/` on the monitor port |
+| `host`                          | `127.0.0.1` | bind address for all three ports                |
 | `startup_timeout_seconds`       | `180`       | wait for TCP and optional health probe                      |
 | `graceful_stop_timeout_seconds` | `20`        | `SIGTERM` grace before `SIGKILL`           |
 | `inactive_stop_timeout_seconds` | `600`       | stop an idle engine after this; `-1` never |
@@ -679,7 +706,7 @@ directly.
 | `GET /api/state?since=<seq>`                  | configuration, status, log lines newer than `seq`          |
 | `GET /api/state?…&monitor_body=1`             | the same, plus the sampled body of an `http` monitor       |
 | `GET /api/command?model=<name>`               | the effective command line                                 |
-| `PUT /api/settings`                           | `{monitor_port, router_port, host, …timeouts…, log_lines}` |
+| `PUT /api/settings`                           | `{monitor_port, router_port, embed_port, host, …timeouts…, log_lines}` |
 | `POST /api/engines`                           | engine fields plus `original` (empty = create)             |
 | `DELETE /api/engines/{engine}`                | removes the engine and its models                          |
 | `POST /api/engines/{engine}/move`             | `{"direction":"up"\|"down"}`                               |
@@ -694,7 +721,7 @@ API rejections come back as `{"error":"…"}` with a 4xx status. JSON request
 bodies are limited to 1 MiB. Engine/model saves replace their editable fields,
 so send the complete definition; `original` identifies the existing name when
 updating or renaming. Configuration edits return `notes`, `ports_moved`,
-`monitor_port` and `router_port`.
+`monitor_port`, `router_port` and `embed_port`.
 
 `/api/state` also returns `log_seq` and `log_gap`. Use `log_seq` as the next
 `since` value; `log_gap` means older requested lines were cleared or dropped

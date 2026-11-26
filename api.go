@@ -55,6 +55,9 @@ func NewAPI(mgr *Manager, rebind func(string, int, int)) http.Handler {
 	// Everything below the prefix is forwarded, so the page's relative
 	// links, stylesheets and XHRs resolve against it and keep working.
 	mux.Handle("/engine/", http.StripPrefix("/engine", http.HandlerFunc(a.engineFrame)))
+	// More specific than "/engine/", so the shim is answered here and never
+	// forwarded to the engine.
+	mux.HandleFunc("GET "+embedShimPath, serveFrameShim)
 	mux.HandleFunc("/engine", func(w http.ResponseWriter, r *http.Request) {
 		// Without the trailing slash the page's relative links would
 		// resolve against "/" and escape the proxy.
@@ -138,6 +141,17 @@ func (a *API) engineFrame(w http.ResponseWriter, r *http.Request) {
 			// SetURL joins the target's origin with the path left by
 			// StripPrefix, and points the Host header at the engine.
 			pr.SetURL(target)
+			// The page and its stylesheets are parsed and rewritten in
+			// ModifyResponse, so they have to arrive decompressed. Dropping
+			// the client's Accept-Encoding lets the transport add its own
+			// gzip and undo it transparently.
+			pr.Out.Header.Del("Accept-Encoding")
+		},
+		// Strip the headers that stop the page being framed, and keep its
+		// addresses under /engine/ - a single-page app's "/assets" and
+		// "/api" references otherwise land on llm-pivot's own page.
+		ModifyResponse: func(resp *http.Response) error {
+			return rewriteFrameResponse(resp, target)
 		},
 		FlushInterval: -1, // a monitoring page may well stream
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

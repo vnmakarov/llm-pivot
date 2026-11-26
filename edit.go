@@ -16,6 +16,7 @@ type EditResult struct {
 	PortsMoved  bool     `json:"ports_moved"`
 	MonitorPort int      `json:"monitor_port"`
 	RouterPort  int      `json:"router_port"`
+	EmbedPort   int      `json:"embed_port"`
 }
 
 // mutate applies fn to a copy of the configuration, validates the result,
@@ -137,8 +138,10 @@ func (m *Manager) Reload() (*EditResult, error) {
 	res := &EditResult{
 		MonitorPort: next.MonitorPort,
 		RouterPort:  next.RouterPort,
+		EmbedPort:   next.EmbedPort,
 		PortsMoved: old.MonitorPort != next.MonitorPort ||
-			old.RouterPort != next.RouterPort || old.Host != next.Host,
+			old.RouterPort != next.RouterPort || old.Host != next.Host ||
+			old.EmbedPort != next.EmbedPort,
 	}
 	res.Notes = m.stopIfStale(old, next)
 	return res, nil
@@ -148,6 +151,7 @@ func (m *Manager) Reload() (*EditResult, error) {
 type SettingsInput struct {
 	MonitorPort         int    `json:"monitor_port"`
 	RouterPort          int    `json:"router_port"`
+	EmbedPort           int    `json:"embed_port"`
 	Host                string `json:"host"`
 	StartupTimeout      int    `json:"startup_timeout_seconds"`
 	GracefulStopTimeout int    `json:"graceful_stop_timeout_seconds"`
@@ -167,6 +171,7 @@ func (m *Manager) UpdateSettings(in SettingsInput) (*EditResult, error) {
 		// keeps the file's own value apart from the flag's, and tells us
 		// when an edit had to drop an override to take effect.
 		dropped = c.SetListeners(in.MonitorPort, in.RouterPort, in.Host)
+		c.EmbedPort = in.EmbedPort
 		c.StartupTimeout = in.StartupTimeout
 		c.GracefulStopTimeout = in.GracefulStopTimeout
 		c.InactiveStopTimeout = in.InactiveStopTimeout
@@ -181,7 +186,9 @@ func (m *Manager) UpdateSettings(in SettingsInput) (*EditResult, error) {
 	res := &EditResult{
 		MonitorPort: next.MonitorPort,
 		RouterPort:  next.RouterPort,
-		PortsMoved:  old.MonitorPort != next.MonitorPort || old.RouterPort != next.RouterPort || old.Host != next.Host,
+		EmbedPort:   next.EmbedPort,
+		PortsMoved: old.MonitorPort != next.MonitorPort || old.RouterPort != next.RouterPort ||
+			old.Host != next.Host || old.EmbedPort != next.EmbedPort,
 	}
 	res.Notes = append(res.Notes, dropped...)
 	if old.LogLines != next.LogLines {
@@ -252,7 +259,7 @@ func (m *Manager) SaveEngine(in EngineInput) (*EditResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	res := &EditResult{MonitorPort: next.MonitorPort, RouterPort: next.RouterPort}
+	res := &EditResult{MonitorPort: next.MonitorPort, RouterPort: next.RouterPort, EmbedPort: next.EmbedPort}
 	res.Notes = append(res.Notes, m.stopIfStale(old, next)...)
 	return res, nil
 }
@@ -274,7 +281,7 @@ func (m *Manager) DeleteEngine(name string) (*EditResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	res := &EditResult{MonitorPort: next.MonitorPort, RouterPort: next.RouterPort}
+	res := &EditResult{MonitorPort: next.MonitorPort, RouterPort: next.RouterPort, EmbedPort: next.EmbedPort}
 	res.Notes = append(res.Notes, m.stopIfStale(old, next)...)
 	return res, nil
 }
@@ -321,7 +328,7 @@ func (m *Manager) SaveModel(in ModelInput) (*EditResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	res := &EditResult{MonitorPort: next.MonitorPort, RouterPort: next.RouterPort}
+	res := &EditResult{MonitorPort: next.MonitorPort, RouterPort: next.RouterPort, EmbedPort: next.EmbedPort}
 	res.Notes = append(res.Notes, m.stopIfStale(old, next)...)
 	return res, nil
 }
@@ -374,7 +381,7 @@ func (m *Manager) MoveEngine(name, direction string) (*EditResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &EditResult{MonitorPort: next.MonitorPort, RouterPort: next.RouterPort}, nil
+	return &EditResult{MonitorPort: next.MonitorPort, RouterPort: next.RouterPort, EmbedPort: next.EmbedPort}, nil
 }
 
 // MoveModel shifts a model one place up or down within its own engine.
@@ -402,7 +409,7 @@ func (m *Manager) MoveModel(engine, model, direction string) (*EditResult, error
 	if err != nil {
 		return nil, err
 	}
-	return &EditResult{MonitorPort: next.MonitorPort, RouterPort: next.RouterPort}, nil
+	return &EditResult{MonitorPort: next.MonitorPort, RouterPort: next.RouterPort, EmbedPort: next.EmbedPort}, nil
 }
 
 // DeleteModel removes a single model from an engine.
@@ -426,7 +433,7 @@ func (m *Manager) DeleteModel(engine, model string) (*EditResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	res := &EditResult{MonitorPort: next.MonitorPort, RouterPort: next.RouterPort}
+	res := &EditResult{MonitorPort: next.MonitorPort, RouterPort: next.RouterPort, EmbedPort: next.EmbedPort}
 	res.Notes = append(res.Notes, m.stopIfStale(old, next)...)
 	return res, nil
 }

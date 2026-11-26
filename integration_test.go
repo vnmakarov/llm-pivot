@@ -79,6 +79,34 @@ func TestHelperEngine(t *testing.T) {
 		w.Header().Set("Content-Type", "application/javascript")
 		fmt.Fprintf(w, "// the framed page's own script for %s\n", tag)
 	})
+	// A single-page app, written the way they usually are: assets by
+	// root-absolute path, a CSP that forbids framing, and a redirect.
+	mux.HandleFunc("/spa/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; frame-ancestors 'none'")
+		w.Header().Set("X-Frame-Options", "DENY")
+		fmt.Fprintf(w, `<html><head><script src="/assets/spa.js"></script></head><body>spa %s</body></html>`, tag)
+	})
+	mux.HandleFunc("/assets/spa.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/javascript")
+		fmt.Fprintf(w, "// the absolute-path script for %s\n", tag)
+	})
+	mux.HandleFunc("/moved", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/spa/", http.StatusFound)
+	})
+	// The engine's own page at its origin root, and one deep route the way a
+	// single-page app serves them. This is what embed_port frames.
+	spaPage := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; frame-ancestors 'none'")
+		w.Header().Set("X-Frame-Options", "DENY")
+		fmt.Fprintf(w, `<html><head><script src="/assets/spa.js"></script></head>`+
+			`<body>app %s %s</body></html>`, tag, r.URL.Path)
+	}
+	mux.HandleFunc("GET /{$}", spaPage)
+	mux.HandleFunc("GET /change-password", spaPage)
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "engine_tag{tag=%q} 1\n", tag)
 	})
@@ -1943,6 +1971,157 @@ func TestEngineFrameIsServedByLlmPivot(t *testing.T) {
 	}
 	if code, body = get("/app.js"); code != http.StatusOK || strings.Contains(body, "framed page") {
 		t.Errorf("/app.js no longer serves llm-pivot's own script: %d", code)
+	}
+}
+
+// A single-page app loads its assets from "/assets/...", calls "/api/..."
+// while it runs and sends headers that forbid framing. Left alone, those
+// addresses escape /engine/ and reach llm-pivot's own page, and the browser
+// refuses to show the page at all.
+func TestEngineFrameKeepsAnAppUnderThePrefix(t *testing.T) {
+	mgr := testManager(t, []*Model{{Name: "alpha"}}, func(e *Engine) {
+		e.Monitor = MonitorEmbed
+		e.MonitorURL = "http://{{host}}:{{port}}/spa/"
+	})
+	srv := httptest.NewServer(NewAPI(mgr, func(string, int, int) {}))
+	defer srv.Close()
+	if err := mgr.Start("alpha"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A redirect must keep the browser on the proxy.
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err := client.Get(srv.URL + "/engine/moved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if loc := resp.Header.Get("Location"); loc != "/engine/spa/" {
+		t.Errorf("redirect Location = %q, want %q", loc, "/engine/spa/")
+	}
+
+	resp, err = http.Get(srv.URL + "/engine/spa/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	page := string(body)
+	for _, want := range []string{
+		`<script src="/engine/assets/spa.js"></script>`,
+		`<script src="/engine/__llm_pivot_frame.js?t=`,
+		"spa alpha",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the framed page is missing %q: %s", want, page)
+		}
+	}
+	// The shim has to run before the app's own scripts.
+	if i, j := strings.Index(page, "__llm_pivot_frame.js"), strings.Index(page, "assets/spa.js"); i < 0 || i > j {
+		t.Errorf("the shim does not precede the page's own scripts: %s", page)
+	}
+	if xfo := resp.Header.Get("X-Frame-Options"); xfo != "" {
+		t.Errorf("X-Frame-Options survived: %q", xfo)
+	}
+	csp := strings.Join(resp.Header.Values("Content-Security-Policy"), "; ")
+	if strings.Contains(csp, "frame-ancestors") {
+		t.Errorf("the frame-blocking directive survived: %q", csp)
+	}
+	if !strings.Contains(csp, "default-src 'self'") || !strings.Contains(csp, "script-src 'self'") {
+		t.Errorf("other CSP directives were dropped: %q", csp)
+	}
+
+	// The shim is answered by llm-pivot, never forwarded to the engine.
+	resp, err = http.Get(srv.URL + embedShimPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `PREFIX = "/engine"`) {
+		t.Errorf("the frame shim was not served: %d %s", resp.StatusCode, body)
+	}
+
+	// And the rewritten asset path reaches the engine.
+	resp, err = http.Get(srv.URL + "/engine/assets/spa.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "the absolute-path script for alpha") {
+		t.Errorf("the rewritten asset did not reach the engine: %d %s", resp.StatusCode, body)
+	}
+}
+
+// With embed_port the engine's page is served from its own origin. That is
+// the only thing that holds a single-page app: its router reads the address
+// bar, and a full navigation through window.location cannot be wrapped, so
+// under the /engine/ prefix such an app leaves for a path llm-pivot does not
+// serve.
+func TestEmbedProxyServesTheEngineAtItsOrigin(t *testing.T) {
+	mgr := testManager(t, []*Model{{Name: "alpha"}}, func(e *Engine) {
+		e.Monitor = MonitorEmbed
+		e.MonitorURL = "http://{{host}}:{{port}}/"
+	})
+	srv := httptest.NewServer(NewEmbedProxy(mgr))
+	defer srv.Close()
+
+	get := func(path string) (*http.Response, string) {
+		t.Helper()
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, string(body)
+	}
+
+	// Nothing is running, so there is nothing to frame.
+	resp, body := get("/")
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("with no engine running the embed origin answered %d, want 503", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("the frame was sent %q, which a browser renders as it comes", ct)
+	}
+	if !strings.Contains(body, "No engine") {
+		t.Errorf("the message does not say what is going on: %s", body)
+	}
+
+	if err := mgr.Start("alpha"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Every path belongs to the engine, with its own root: the asset is not
+	// rewritten, because it already resolves correctly on this origin.
+	for _, path := range []string{"/", "/change-password"} {
+		resp, body = get(path)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s answered %d: %s", path, resp.StatusCode, body)
+		}
+		if !strings.Contains(body, "app alpha "+path) {
+			t.Errorf("%s did not reach the engine's own page: %s", path, body)
+		}
+		if !strings.Contains(body, `src="/assets/spa.js"`) {
+			t.Errorf("%s: the engine's absolute asset was rewritten: %s", path, body)
+		}
+		if strings.Contains(body, embedShimPath) {
+			t.Errorf("%s: the /engine/ shim leaked onto the origin proxy: %s", path, body)
+		}
+		if xfo := resp.Header.Get("X-Frame-Options"); xfo != "" {
+			t.Errorf("%s: X-Frame-Options survived: %q", path, xfo)
+		}
+		csp := strings.Join(resp.Header.Values("Content-Security-Policy"), "; ")
+		if strings.Contains(csp, "frame-ancestors") {
+			t.Errorf("%s: the frame-blocking directive survived: %q", path, csp)
+		}
+		if !strings.Contains(csp, "default-src 'self'") {
+			t.Errorf("%s: other CSP directives were dropped: %q", path, csp)
+		}
 	}
 }
 
