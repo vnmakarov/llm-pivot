@@ -59,6 +59,12 @@ type Engine struct {
 	// sets it. Set it to "-" to never inject a port flag.
 	PortFlag string `yaml:"port_flag,omitempty" json:"port_flag"`
 
+	// APIKey, when set, is sent to the engine as "Authorization: Bearer
+	// <key>" on every proxied request. Engines that demand a credential
+	// then need nothing from the client. It is not an engine start option,
+	// so changing it does not stop a running engine.
+	APIKey string `yaml:"api_key,omitempty" json:"api_key"`
+
 	// StartupTimeout overrides the global startup timeout for this engine.
 	StartupTimeout int `yaml:"startup_timeout_seconds,omitempty" json:"startup_timeout_seconds"`
 

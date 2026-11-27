@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -66,6 +67,20 @@ func TestHelperEngine(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
+	// The Authorization header of the last chat completion, so a test can see
+	// what llm-pivot actually presented to the engine.
+	var lastAuth atomic.Value
+	lastAuth.Store("")
+	// The credential this very request carried, for calls that ask directly.
+	mux.HandleFunc("/v1/whoami", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"authorization":%q,"x_api_key":%q}`,
+			r.Header.Get("Authorization"), r.Header.Get("X-Api-Key"))
+	})
+	mux.HandleFunc("/v1/last-auth", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"authorization":%q}`, lastAuth.Load().(string))
+	})
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"status":"ok"}`)
 	})
@@ -117,6 +132,7 @@ func TestHelperEngine(t *testing.T) {
 		io.WriteString(w, `{"slow":true}`)
 	})
 	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		lastAuth.Store(r.Header.Get("Authorization"))
 		if os.Getenv("ER_FAKE_ANTHROPIC_BACKEND") == "1" {
 			anthropicTestBackend(w, r)
 			return
@@ -125,7 +141,7 @@ func TestHelperEngine(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Received-Host", r.Host)
 		w.Header().Set("X-Received-Forwarded-Host", r.Header.Get("X-Forwarded-Host"))
-		fmt.Fprintf(w, `{"served_by":%q,"echo":%s}`, tag, string(body))
+		fmt.Fprintf(w, `{"served_by":%q,"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"echo":%s}`, tag, string(body))
 	})
 	// llama.cpp's native prompt renderer and tokenizer, which count_tokens
 	// prefers. Without them an engine must still answer, by estimate.
@@ -674,6 +690,78 @@ func TestRouterHostHeaderPointsAtEngine(t *testing.T) {
 	}
 	if got := resp.Header.Get("X-Received-Forwarded-Host"); got != "192.168.0.110:8078" {
 		t.Errorf("engine received X-Forwarded-Host %q, want 192.168.0.110:8078", got)
+	}
+}
+
+// A client should not need the engine's credential: api_key makes llm-pivot
+// present it on every request it forwards.
+func TestEngineAPIKeyIsInjected(t *testing.T) {
+	mgr := testManager(t, []*Model{{Name: "alpha"}}, func(e *Engine) {
+		e.APIKey = "sk-engine"
+	})
+	if err := mgr.Start("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(NewRouter(mgr))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/v1/whoami")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got struct {
+		Authorization string `json:"authorization"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Authorization != "Bearer sk-engine" {
+		t.Errorf("the engine saw Authorization %q, want the configured key", got.Authorization)
+	}
+}
+
+// An Anthropic client authenticates with x-api-key. llm-pivot talks to the
+// engine as an OpenAI server, so that key has to become a Bearer header; it
+// used to be dropped, and engines requiring a credential answered 401.
+func TestAnthropicAPIKeyReachesTheEngine(t *testing.T) {
+	mgr := testManager(t, []*Model{{Name: "alpha"}}, nil)
+	if err := mgr.Start("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(NewRouter(mgr))
+	defer srv.Close()
+
+	body := `{"model":"alpha","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}`
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/messages", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-api-key", "sk-client")
+	req.Header.Set("anthropic-version", "2023-06-01")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/v1/messages answered %d", resp.StatusCode)
+	}
+
+	resp, err = http.Get(srv.URL + "/v1/last-auth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got struct {
+		Authorization string `json:"authorization"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Authorization != "Bearer sk-client" {
+		t.Errorf("the engine saw Authorization %q, want the client's x-api-key as a Bearer", got.Authorization)
 	}
 }
 

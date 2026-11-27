@@ -574,9 +574,19 @@ func (rt *Router) anthropicMessages(w http.ResponseWriter, r *http.Request, targ
 	req.Header = r.Header.Clone()
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept-Encoding", "identity")
-	req.Header.Del("x-api-key")
 	req.Header.Del("anthropic-version")
 	req.Header.Del("anthropic-beta")
+	// The engine is spoken to as an OpenAI server, where a client's
+	// Anthropic x-api-key belongs in the header engines actually read. The
+	// engine's own key, when one is configured, then wins outright.
+	if strings.TrimSpace(req.Header.Get("Authorization")) == "" {
+		if key := strings.TrimSpace(req.Header.Get("x-api-key")); key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+	}
+	if key := rt.engineKey(target.engine); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
 	resp, err := rt.proxy.Transport.RoundTrip(req)
 	if err == nil {
 		resp, err = rt.retryAnthropicEffort(req, resp, target)
@@ -657,6 +667,9 @@ func (rt *Router) enginePost(ctx context.Context, target routeTarget, path strin
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept-Encoding", "identity")
+	if key := rt.engineKey(target.engine); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
 	resp, err := rt.proxy.Transport.RoundTrip(req)
 	if err != nil {
 		return nil

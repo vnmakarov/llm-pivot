@@ -202,6 +202,7 @@ Click **+** next to ENGINES:
 | **Monitor URL**          | For `http` and `embed` modes.                                                                       |
 | **Health path**          | Polled until it answers 2xx/3xx. Empty means "an open port is enough".                              |
 | **Port flag**            | Injected with the engine port unless already set (default `--port`). `-` disables.                  |
+| **API key**              | Sent to the engine as `Authorization: Bearer <key>` on every proxied request. Clients then need no engine credential. |
 | **Startup timeout**      | Seconds to wait for the port and health probe; `0` uses the global value. Does not cover loading after readiness. |
 | **Working directory**    | Optional `cwd`.                                                                                     |
 | **Environment**          | Extra `KEY=VALUE` lines.                                                                            |
@@ -408,8 +409,12 @@ setting is ignored and removed on the next configuration save.
 | Anthropic-compatible | `http://127.0.0.1:8078` | configured model name |
 
 Anthropic clients append `/v1/messages` themselves. Use a dummy API key if
-required by the client; llm-pivot does not authenticate requests. Engine
-commands and model names stay the same.
+required by the client; llm-pivot does not authenticate requests. When the
+engine does ask for a credential, give the engine an **API key** on its page:
+llm-pivot then sends it as `Authorization: Bearer …`, and no client needs to
+know it. Without one, a client's own credential is passed through — an
+Anthropic `x-api-key` is forwarded both as itself and as a Bearer header,
+which is what OpenAI-style engines read.
 
 ```sh
 curl http://127.0.0.1:8078/v1/messages \
@@ -613,6 +618,7 @@ engines:
 | `monitor_interval_seconds` | `5`      | polling interval (`http` only)                                                    |
 | `health_path`              | —        | startup probe path; empty = TCP connect only                                      |
 | `port_flag`                | `--port` | injected unless present; `-` disables                                             |
+| `api_key`                  | —        | sent to the engine as `Authorization: Bearer <key>` on every proxied request; clients then need no engine credential |
 | `startup_timeout_seconds`  | `0`      | positive values override the global value                                                        |
 | `work_dir`                 | —        | working directory                                                                 |
 | `env`                      | —        | list of `KEY=VALUE`                                                               |

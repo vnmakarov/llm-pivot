@@ -465,7 +465,7 @@ function renderEngineForm(e, isNew) {
   const d = e || {
     name: '', port: 8080, command: '', monitor: 'stdio', monitor_url: '',
     monitor_interval_seconds: 5, health_path: '/health', port_flag: '--port',
-    startup_timeout_seconds: 0, work_dir: '', env: [],
+    api_key: '', startup_timeout_seconds: 0, work_dir: '', env: [],
   };
   const isHTTP = d.monitor === 'http';
   const isEmbed = d.monitor === 'embed';
@@ -533,6 +533,12 @@ function renderEngineForm(e, isNew) {
       </div>
     </div>
     <div class="field">
+      <label>API key <span class="hint">— sent to the engine as
+         Authorization: Bearer; optional</span></label>
+      <input type="text" id="e-apikey" value="${esc(d.api_key || '')}"
+             autocomplete="off" spellcheck="false" placeholder="—">
+    </div>
+    <div class="field">
       <label>Environment <span class="hint">— one KEY=VALUE per line</span></label>
       <textarea id="e-env" rows="3" spellcheck="false">${esc((d.env || []).join('\n'))}</textarea>
     </div>
@@ -568,6 +574,7 @@ function renderEngineForm(e, isNew) {
       monitor_interval_seconds: num('e-interval'),
       health_path: $('e-health').value.trim(),
       port_flag: $('e-portflag').value.trim(),
+      api_key: $('e-apikey').value.trim(),
       startup_timeout_seconds: num('e-startup'),
       work_dir: $('e-workdir').value.trim(),
       env: [$('e-env').value],

@@ -69,6 +69,12 @@ func NewRouter(mgr *Manager) *Router {
 				Scheme: "http",
 				Host:   net.JoinHostPort(engineHost, strconv.Itoa(t.port)),
 			})
+			// The engine's own credential, when one is configured, replaces
+			// whatever the client sent: llm-pivot is the one the engine
+			// authenticates, and a client should not need to know the key.
+			if key := rt.engineKey(t.engine); key != "" {
+				pr.Out.Header.Set("Authorization", "Bearer "+key)
+			}
 			pr.SetXForwarded()
 		},
 		ModifyResponse: func(resp *http.Response) error {
@@ -104,6 +110,16 @@ func NewRouter(mgr *Manager) *Router {
 		},
 	}
 	return rt
+}
+
+// engineKey is the credential llm-pivot itself presents to an engine that
+// asks for one. Writing it on the request that actually leaves for the
+// engine keeps every client from having to know it.
+func (rt *Router) engineKey(engine string) string {
+	if e := rt.mgr.Config().Engine(engine); e != nil {
+		return e.APIKey
+	}
+	return ""
 }
 
 // logUpstreamError notes an error status the engine itself returned, with a

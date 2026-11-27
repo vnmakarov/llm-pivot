@@ -213,6 +213,7 @@ type EngineInput struct {
 	MonitorEvery   int      `json:"monitor_interval_seconds"`
 	HealthPath     string   `json:"health_path"`
 	PortFlag       string   `json:"port_flag"`
+	APIKey         string   `json:"api_key"`
 	StartupTimeout int      `json:"startup_timeout_seconds"`
 	WorkDir        string   `json:"work_dir"`
 	Env            []string `json:"env"`
@@ -233,6 +234,7 @@ func (m *Manager) SaveEngine(in EngineInput) (*EditResult, error) {
 			e.MonitorEvery = in.MonitorEvery
 			e.HealthPath = in.HealthPath
 			e.PortFlag = in.PortFlag
+			e.APIKey = in.APIKey
 			e.StartupTimeout = in.StartupTimeout
 			e.WorkDir = in.WorkDir
 			e.Env = in.Env
