@@ -33,6 +33,20 @@ engines:
 	}
 }
 
+func TestLoadConfigRejectsNullEntries(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"engine", "engines:\n  - null\n", "engine #1"},
+		{"model", "engines:\n  - name: e\n    port: 8080\n    command: /bin/true\n    models:\n      - null\n", "model #1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadConfig(writeCfg(t, tc.body))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected an error mentioning %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
 func TestLoadConfigRejectsDuplicateModelsAcrossEngines(t *testing.T) {
 	p := writeCfg(t, `
 engines:
@@ -215,6 +229,32 @@ func TestSaveRoundTrip(t *testing.T) {
 		t.Errorf("round trip changed the command:\n%q\n%q",
 			again.Engines[0].Command, c.Engines[0].Command)
 	}
+}
+
+func TestConfigFileIsPrivate(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := WriteDefaultConfig(p); err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string) {
+		t.Helper()
+		st, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := st.Mode().Perm(); mode != 0o600 {
+			t.Errorf("%s: mode is %o, want 600", when, mode)
+		}
+	}
+	check("after WriteDefaultConfig")
+	c, err := LoadConfig(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	check("after Save")
 }
 
 func TestCloneIsDeep(t *testing.T) {

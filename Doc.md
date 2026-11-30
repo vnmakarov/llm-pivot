@@ -724,7 +724,10 @@ directly.
 | `GET /engine/…`                               | the running `embed` engine's own page, proxied             |
 
 API rejections come back as `{"error":"…"}` with a 4xx status. JSON request
-bodies are limited to 1 MiB. Engine/model saves replace their editable fields,
+bodies are limited to 1 MiB. Every request except `GET` must send
+`Content-Type: application/json` and must come from the monitor page's own
+origin, so a script calling the API sets that header too. Engine/model saves
+replace their editable fields,
 so send the complete definition; `original` identifies the existing name when
 updating or renaming. Configuration edits return `notes`, `ports_moved`,
 `monitor_port`, `router_port` and `embed_port`.

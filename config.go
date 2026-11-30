@@ -474,6 +474,18 @@ func LoadConfig(path string) (*Config, error) {
 	if err := dec.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	// A hand-written "null" entry decodes to a nil pointer, which normalize
+	// would crash on; report it as an ordinary configuration error instead.
+	for i, e := range cfg.Engines {
+		if e == nil {
+			return nil, fmt.Errorf("%s: engine #%d is empty; remove the entry or give it a name", path, i+1)
+		}
+		for j, m := range e.Models {
+			if m == nil {
+				return nil, fmt.Errorf("%s: engine %q model #%d is empty; remove the entry or give it a name", path, e.Name, j+1)
+			}
+		}
+	}
 	cfg.normalize()
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -513,7 +525,8 @@ func (c *Config) Save() error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+	// The file may hold engine API keys and env values; keep it to the owner.
+	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp.Name(), c.path)
@@ -578,5 +591,5 @@ func WriteDefaultConfig(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(defaultConfigYAML), 0o644)
+	return os.WriteFile(path, []byte(defaultConfigYAML), 0o600)
 }

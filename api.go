@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -74,7 +75,33 @@ func NewAPI(mgr *Manager, rebind func(string, int, int)) http.Handler {
 	mux.HandleFunc("POST /api/engines/{engine}/models/{model}/move", a.moveModel)
 	mux.HandleFunc("POST /api/control", a.control)
 	mux.HandleFunc("POST /api/log/clear", a.clearLog)
-	return mux
+	return sameOriginJSON(mux)
+}
+
+// sameOriginJSON keeps another web page from driving the monitor API. A
+// cross-site browser request cannot set application/json without a CORS
+// preflight, which this server never grants; the Origin check then also
+// refuses a request that was proxied or sent as a form.
+func sameOriginJSON(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead ||
+			!strings.HasPrefix(r.URL.Path, "/api/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if o := r.Header.Get("Origin"); o != "" {
+			u, err := url.Parse(o)
+			if err != nil || !strings.EqualFold(u.Host, r.Host) {
+				writeError(w, http.StatusForbidden, "cross-origin requests are not allowed")
+				return
+			}
+		}
+		if ct := strings.ToLower(r.Header.Get("Content-Type")); !strings.HasPrefix(ct, "application/json") {
+			writeError(w, http.StatusUnsupportedMediaType, "the monitor API accepts application/json only")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // noCache keeps browsers from holding on to a stale page after an upgrade.

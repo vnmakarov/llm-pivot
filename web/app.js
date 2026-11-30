@@ -23,8 +23,10 @@ const esc = (s) => String(s == null ? '' : s)
 
 async function api(method, path, body) {
   const opt = { method, headers: {} };
+  // Every mutation is JSON: the server refuses a cross-site request that
+  // cannot set this content type without a CORS preflight.
+  if (method !== 'GET') opt.headers['Content-Type'] = 'application/json';
   if (body !== undefined) {
-    opt.headers['Content-Type'] = 'application/json';
     opt.body = JSON.stringify(body);
   }
   const r = await fetch(path, opt);

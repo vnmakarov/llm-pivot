@@ -1114,6 +1114,68 @@ func TestMoveOverHTTP(t *testing.T) {
 	}
 }
 
+// The monitor API is a control surface, so a page on another site must not be
+// able to drive it: a cross-site browser POST cannot set application/json
+// without a CORS preflight this server never grants, and the Origin check
+// refuses one that arrives anyway.
+func TestAPIRejectsCrossSiteWrites(t *testing.T) {
+	mgr := testManager(t, nil, nil)
+	srv := httptest.NewServer(NewAPI(mgr, func(string, int, int) {}))
+	defer srv.Close()
+
+	const body = `{"original":"","name":"csrf","port":19099,"command":"/bin/true","monitor":"stdio"}`
+	post := func(contentType, origin string) int {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/engines", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := post("text/plain", "http://evil.example"); code != http.StatusForbidden {
+		t.Errorf("cross-origin text/plain POST: %d, want 403", code)
+	}
+	if code := post("application/json", "http://evil.example"); code != http.StatusForbidden {
+		t.Errorf("cross-origin JSON POST: %d, want 403", code)
+	}
+	if code := post("text/plain", ""); code != http.StatusUnsupportedMediaType {
+		t.Errorf("text/plain POST: %d, want 415", code)
+	}
+	if mgr.Config().Engine("csrf") != nil {
+		t.Fatal("a refused request still changed the configuration")
+	}
+
+	// The monitor page's own request must still be accepted.
+	if code := post("application/json", srv.URL); code != http.StatusOK {
+		t.Errorf("same-origin JSON POST: %d, want 200", code)
+	}
+	if mgr.Config().Engine("csrf") == nil {
+		t.Error("a same-origin JSON POST was not applied")
+	}
+
+	// Reads need no special header.
+	resp, err := http.Get(srv.URL + "/api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /api/state: %d, want 200", resp.StatusCode)
+	}
+}
+
 // ------------------------------------------------------- inactive stop
 
 // ageLastUsed backdates the running instance, so the idle reaper can be tested
