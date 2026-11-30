@@ -561,7 +561,7 @@ engines:
     # Flags given here are the defaults for every model of this engine.
     # A model may repeat a flag to override its value.
     command: >-
-      /home/vmakarov/GITHUB/llama.cpp/build/bin/llama-server
+      llama-server
       --models-max 1
       --sleep-idle-seconds 600
       --models-autoload true

@@ -186,7 +186,20 @@ func TestHelperEngine(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"served_by":%q,"bytes":%d}`, tag, n)
 	})
-	srv := &http.Server{Addr: "127.0.0.1:" + port, Handler: mux}
+	handler := http.Handler(mux)
+	// ER_FAKE_REQUIRE_AUTH stands in for an engine that demands its
+	// credential on every path, not only the API ones.
+	if os.Getenv("ER_FAKE_REQUIRE_AUTH") == "1" {
+		want := "Bearer " + os.Getenv("ER_FAKE_API_KEY")
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != want {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			mux.ServeHTTP(w, r)
+		})
+	}
+	srv := &http.Server{Addr: "127.0.0.1:" + port, Handler: handler}
 
 	// ER_FAKE_EXIT_MS stands in for an engine that starts fine and then dies
 	// on its own: /health answers first, so llm-pivot must learn about it from
@@ -718,6 +731,72 @@ func TestEngineAPIKeyIsInjected(t *testing.T) {
 	}
 	if got.Authorization != "Bearer sk-engine" {
 		t.Errorf("the engine saw Authorization %q, want the configured key", got.Authorization)
+	}
+}
+
+// An engine that demands the key on every path must come up and show its own
+// page: the health probe and both framed page proxies have to present it.
+func TestEngineAPIKeyReachesTheHealthProbeAndFrames(t *testing.T) {
+	const key = "sk-engine"
+	mgr := testManager(t, []*Model{{Name: "alpha"}}, func(e *Engine) {
+		e.APIKey = key
+		e.Env = append(e.Env, "ER_FAKE_REQUIRE_AUTH=1", "ER_FAKE_API_KEY="+key)
+		e.StartupTimeout = 5
+		e.Monitor = MonitorEmbed
+		e.MonitorURL = "http://127.0.0.1:{{port}}/ui/"
+	})
+	if err := mgr.Start("alpha"); err != nil {
+		t.Fatalf("the health probe did not present the configured key: %v", err)
+	}
+
+	srv := httptest.NewServer(NewAPI(mgr, func(string, int, int) {}))
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/engine/ui/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "alpha") {
+		t.Fatalf("/engine/ui/ answered %d: %s", resp.StatusCode, body)
+	}
+
+	origin := httptest.NewServer(NewEmbedProxy(mgr))
+	defer origin.Close()
+	resp, err = http.Get(origin.URL + "/ui/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("the embed origin /ui/ answered %d", resp.StatusCode)
+	}
+}
+
+// The monitor poll is another request llm-pivot makes to the engine, so it
+// must present the key too.
+func TestEngineAPIKeyReachesTheMonitorPoll(t *testing.T) {
+	const key = "sk-engine"
+	mgr := testManager(t, []*Model{{Name: "alpha"}}, func(e *Engine) {
+		e.APIKey = key
+		e.Env = append(e.Env, "ER_FAKE_REQUIRE_AUTH=1", "ER_FAKE_API_KEY="+key)
+		e.StartupTimeout = 5
+		e.Monitor = MonitorHTTP
+		e.MonitorEvery = 1
+		e.MonitorURL = "http://127.0.0.1:{{port}}/metrics"
+	})
+	if err := mgr.Start("alpha"); err != nil {
+		t.Fatalf("the health probe did not present the configured key: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if snap := mgr.Status().Monitor; snap != nil && snap.Status == http.StatusOK {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the monitor poll never got an authorized reply: %+v", mgr.Status().Monitor)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 

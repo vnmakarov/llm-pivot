@@ -580,7 +580,7 @@ engines:
   - name: llama.cpp
     port: 8080
     command: >-
-      /home/vmakarov/GITHUB/llama.cpp/build/bin/llama-server
+      llama-server
       --n-gpu-layers 99
       --ctx-size 64000
       --flash-attn on
@@ -618,7 +618,7 @@ engines:
 | `monitor_interval_seconds` | `5`      | polling interval (`http` only)                                                    |
 | `health_path`              | —        | startup probe path; empty = TCP connect only                                      |
 | `port_flag`                | `--port` | injected unless present; `-` disables                                             |
-| `api_key`                  | —        | sent to the engine as `Authorization: Bearer <key>` on every proxied request; clients then need no engine credential |
+| `api_key`                  | —        | sent to the engine as `Authorization: Bearer <key>` on every request llm-pivot makes to it - proxied, health probe, monitor poll and framed page; clients then need no engine credential |
 | `startup_timeout_seconds`  | `0`      | positive values override the global value                                                        |
 | `work_dir`                 | —        | working directory                                                                 |
 | `env`                      | —        | list of `KEY=VALUE`                                                               |

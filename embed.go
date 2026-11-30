@@ -181,9 +181,16 @@ func NewEmbedProxy(mgr *Manager) http.Handler {
 			}
 			return
 		}
+		engine, _, _, _ := mgr.RunningTarget()
+		key := mgr.engineKey(engine)
 		proxy := &httputil.ReverseProxy{
 			// The path is the engine's own: only the origin is replaced.
-			Rewrite: func(pr *httputil.ProxyRequest) { pr.SetURL(target) },
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.SetURL(target)
+				if key != "" {
+					pr.Out.Header.Set("Authorization", "Bearer "+key)
+				}
+			},
 			ModifyResponse: func(resp *http.Response) error {
 				stripFrameBlockingHeaders(resp.Header)
 				return nil

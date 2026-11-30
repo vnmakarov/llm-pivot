@@ -163,6 +163,8 @@ func (a *API) engineFrame(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	engine, _, _, _ := a.mgr.RunningTarget()
+	key := a.mgr.engineKey(engine)
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			// SetURL joins the target's origin with the path left by
@@ -173,6 +175,9 @@ func (a *API) engineFrame(w http.ResponseWriter, r *http.Request) {
 			// the client's Accept-Encoding lets the transport add its own
 			// gzip and undo it transparently.
 			pr.Out.Header.Del("Accept-Encoding")
+			if key != "" {
+				pr.Out.Header.Set("Authorization", "Bearer "+key)
+			}
 		},
 		// Strip the headers that stop the page being framed, and keep its
 		// addresses under /engine/ - a single-page app's "/assets" and

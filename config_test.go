@@ -193,6 +193,9 @@ func TestDefaultConfigIsValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if argv[0] != "llama-server" {
+		t.Errorf("the seeded command must find llama-server on PATH, got %q", argv[0])
+	}
 	line := QuoteArgs(argv)
 	for _, want := range []string{
 		"llama-server", "--models-max 1", "--device Vulkan1",
@@ -202,6 +205,21 @@ func TestDefaultConfigIsValid(t *testing.T) {
 		if !strings.Contains(line, want) {
 			t.Errorf("command line is missing %q:\n%s", want, line)
 		}
+	}
+}
+
+// The shipped example must itself be usable: ~ is not expanded by llm-pivot,
+// so home-directory paths have to use {{home}}.
+func TestShippedExampleConfigIsValid(t *testing.T) {
+	data, err := os.ReadFile("config.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "~/") {
+		t.Error("config.example.yaml uses ~, which llm-pivot does not expand; use {{home}}")
+	}
+	if _, err := LoadConfig("config.example.yaml"); err != nil {
+		t.Fatalf("the shipped example must load: %v", err)
 	}
 }
 

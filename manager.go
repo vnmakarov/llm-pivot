@@ -137,6 +137,26 @@ func (m *Manager) Config() *Config {
 	return m.cfg.Clone()
 }
 
+// engineKey is the credential the engine itself asks for, or "" when it asks
+// for none.
+func (m *Manager) engineKey(engine string) string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if e := m.cfg.Engine(engine); e != nil {
+		return e.APIKey
+	}
+	return ""
+}
+
+// authorize adds the engine's own credential, when one is configured, to a
+// request llm-pivot makes to the engine itself: the health probe, the monitor
+// poll and the framed page, not only the proxied API requests.
+func (m *Manager) authorize(req *http.Request, engine string) {
+	if key := m.engineKey(engine); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+}
+
 // Status describes what is running right now.
 func (m *Manager) Status() Status {
 	m.mu.RLock()
@@ -617,12 +637,15 @@ func (m *Manager) waitHealthy(in *instance, healthPath string, timeout time.Dura
 				announced = true
 				m.log.System(fmt.Sprintf("port %d is open, waiting for %s", in.port, healthPath))
 			}
-			resp, err := probe.Get("http://" + addr + healthPath)
+			req, err := http.NewRequest(http.MethodGet, "http://"+addr+healthPath, nil)
 			if err == nil {
-				io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
-				resp.Body.Close()
-				if resp.StatusCode >= 200 && resp.StatusCode < 400 {
-					return nil
+				m.authorize(req, in.engine)
+				if resp, err := probe.Do(req); err == nil {
+					io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+					resp.Body.Close()
+					if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+						return nil
+					}
 				}
 			}
 		}
@@ -672,6 +695,9 @@ func (m *Manager) pollMonitor(ctx context.Context, in *instance, url string, eve
 		samples++
 		snap.Samples = samples
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err == nil {
+			m.authorize(req, in.engine)
+		}
 		if err != nil {
 			snap.Error = err.Error()
 		} else if resp, err := m.client.Do(req); err != nil {

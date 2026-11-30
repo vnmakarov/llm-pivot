@@ -115,12 +115,7 @@ func NewRouter(mgr *Manager) *Router {
 // engineKey is the credential llm-pivot itself presents to an engine that
 // asks for one. Writing it on the request that actually leaves for the
 // engine keeps every client from having to know it.
-func (rt *Router) engineKey(engine string) string {
-	if e := rt.mgr.Config().Engine(engine); e != nil {
-		return e.APIKey
-	}
-	return ""
-}
+func (rt *Router) engineKey(engine string) string { return rt.mgr.engineKey(engine) }
 
 // logUpstreamError notes an error status the engine itself returned, with a
 // hint for the mistake this almost always is: a path the engine does not
@@ -255,16 +250,22 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var target routeTarget
 	if wanted != "" {
-		cfg := rt.mgr.Config()
-		if eng, _ := cfg.FindModel(wanted); eng == nil {
+		if eng, _ := rt.mgr.Config().FindModel(wanted); eng == nil {
 			writeError(w, http.StatusNotFound,
 				"model "+strconv.Quote(wanted)+" is not configured in llm-pivot; "+
 					"add it on the monitor page or GET /v1/models for the list",
 				"model_not_found")
 			return
 		}
+	}
+	// From here on the request may reach the engine, so it counts as in
+	// flight before any idle-stop decision. Marking it after EnsureModel
+	// leaves a gap in which the sweep can stop the engine just routed to.
+	defer rt.mgr.MarkUsed()()
+
+	var target routeTarget
+	if wanted != "" {
 		// This kills the engine currently serving another model. The target
 		// comes back from the same call: asking afterwards what is running
 		// would be a different question, and a concurrent request for
@@ -300,7 +301,6 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	defer rt.mgr.MarkUsed()()
 	if countTokens {
 		rt.anthropicCountTokens(w, r, target)
 		return
