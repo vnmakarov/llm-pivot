@@ -1058,6 +1058,15 @@ function init() {
     const src = frame.dataset.src;
     if (src) frame.src = src; // re-assigning the same url reloads it
   };
+  // Ctrl/Cmd+S saves the card on screen: every detail view has exactly one
+  // primary button, and it is that view's save button.
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== 's') return;
+    const save = $('detail').querySelector('.btn.primary');
+    if (!save || save.disabled) return;
+    e.preventDefault();
+    save.click();
+  });
   initResizer();
   startPolling();
 }

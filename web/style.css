@@ -1,6 +1,7 @@
 /* llm-pivot monitor page - Apple system fonts, light background. */
 
 :root {
+  color-scheme: light;    /* form controls and scrollbars match this light page */
   --bg:          #f5f5f7;
   --panel:       #ffffff;
   --panel-2:     #fbfbfd;
@@ -18,8 +19,8 @@
   --radius:      12px;
   --topbar-h:    52px;
   --monitor-h:   340px;   /* height of the monitor pane; set by fitMonitor() */
-  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
-          "Helvetica Neue", Helvetica, "Segoe UI", Arial, sans-serif;
+  --sans: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+          "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco,
           "Cascadia Mono", "Roboto Mono", monospace;
 }
@@ -29,6 +30,28 @@
 /* Class rules below set `display`, which would otherwise beat the user-agent
    rule for the hidden attribute. */
 [hidden] { display: none !important; }
+
+/* Thin, neutral scrollbars everywhere: the default Chrome-on-Linux ones are a
+   wide grey slab that reads as a web page, not as part of the app. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: var(--line) padding-box;
+}
+*::-webkit-scrollbar-thumb:hover { background: var(--ink-3) padding-box; }
+*::-webkit-scrollbar-track, *::-webkit-scrollbar-corner { background: transparent; }
+
+/* Labels of controls are controls too: double-clicking "Save" must not
+   select it like body text. Inputs, logs and command lines stay selectable. */
+.btn, .mini, .tab, .move, .side-main, .chip {
+  user-select: none;
+  -webkit-user-select: none;
+}
 
 html, body {
   margin: 0;
@@ -149,11 +172,24 @@ main {
   text-align: left;
   cursor: pointer;
 }
+.side-main:active { opacity: .7; }
 .side-item:hover { background: var(--panel-2); }
 .side-item.active { background: var(--accent); color: var(--accent-ink); }
 .side-item.active .side-sub, .side-item.active .side-icon { color: rgba(255,255,255,.8); }
 
-.side-move { display: flex; gap: 2px; flex: none; }
+/* Reorder arrows sit on every row but only appear for the row under the
+   pointer (or keyboard focus), so the tree reads as names, not as a grid of
+   arrows. They keep their width either way, so rows never shift. Touch has
+   no hover: there they stay visible. */
+.side-move {
+  display: flex; gap: 2px; flex: none;
+  opacity: 0; transition: opacity .12s;
+}
+.side-item:hover .side-move,
+.side-item:focus-within .side-move { opacity: 1; }
+@media (hover: none) {
+  .side-item .side-move { opacity: 1; }
+}
 .move {
   width: 18px; height: 18px; line-height: 1;
   border: 0; border-radius: 4px;
@@ -161,6 +197,7 @@ main {
   font-size: 12px; cursor: pointer;
 }
 .move:hover:not(:disabled) { background: var(--panel-2); color: var(--ink); }
+.move:active:not(:disabled) { background: var(--line-soft); }
 .move:disabled { opacity: .2; cursor: default; }
 .side-item.active .move { color: rgba(255,255,255,.8); }
 .side-item.active .move:hover:not(:disabled) { background: rgba(255,255,255,.2); color: #fff; }
@@ -190,8 +227,10 @@ main {
   border: 1px solid var(--line); border-radius: 6px;
   background: var(--panel); color: var(--ink-2);
   font-size: 14px; cursor: pointer;
+  transition: background-color .12s, color .12s, border-color .12s, transform .12s;
 }
 .mini:hover { background: var(--accent); color: #fff; border-color: var(--accent); }
+.mini:active { transform: scale(.9); }
 
 /* ---------------------------------------------------------------- content */
 
@@ -288,8 +327,13 @@ input[readonly] { background: var(--panel-2); color: var(--ink-2); }
   color: var(--ink);
   font: inherit; font-weight: 500;
   cursor: pointer;
+  transition: background-color .12s, border-color .12s,
+              filter .12s, transform .12s;
 }
 .btn:hover { background: var(--panel-2); }
+/* Press feedback on the way down, not on release: a button that only reacts
+   to click feels a beat late. */
+.btn:active:not(:disabled) { transform: scale(.97); }
 .btn:disabled { opacity: .4; cursor: not-allowed; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .btn.primary:hover { background: #0077ed; }
@@ -323,7 +367,7 @@ input[readonly] { background: var(--panel-2); color: var(--ink-2); }
   border: 1px solid var(--line-soft);
   border-radius: 8px;
   padding: 10px 12px;
-  white-space: pre-wrap; word-break: break-all;
+  white-space: pre-wrap; overflow-wrap: anywhere;
   color: var(--ink-2);
   margin: 0;
 }
@@ -339,8 +383,24 @@ input[readonly] { background: var(--panel-2); color: var(--ink-2); }
   padding: 4px 11px; border-radius: 7px; border: 1px solid transparent;
   background: transparent; font: inherit; font-size: 12.5px;
   color: var(--ink-2); cursor: pointer;
+  transition: background-color .12s, border-color .12s, color .12s;
 }
+.tab:hover { color: var(--ink); }
+.tab:active { transform: scale(.97); }
 .tab.active { background: var(--panel-2); border-color: var(--line-soft); color: var(--ink); }
+
+/* A visible keyboard ring on every control; the mouse never sees it. */
+.btn:focus-visible, .mini:focus-visible, .tab:focus-visible, .move:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.side-main:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+.side-item.active .side-main:focus-visible,
+.side-item.active .move:focus-visible { outline-color: #fff; }
 
 /* Takes all the height the form above does not need; only its log scrolls. */
 .monitor-card {
@@ -356,7 +416,7 @@ input[readonly] { background: var(--panel-2); color: var(--ink-2); }
 .monitor-meta {
   flex: none;
   font-size: 12px; color: var(--ink-3); font-family: var(--mono);
-  margin-bottom: 8px; white-space: pre-wrap; word-break: break-all;
+  margin-bottom: 8px; white-space: pre-wrap; overflow-wrap: anywhere;
   max-height: 3.4em; overflow: auto;      /* never squeeze the log out */
 }
 
