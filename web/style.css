@@ -121,7 +121,9 @@ html, body {
 
 main {
   display: grid;
-  grid-template-columns: 272px 1fr;
+  /* Ten more characters of model name than the original 272px pane, measured
+     in the page's own 14px font so the extra room tracks the text size. */
+  grid-template-columns: calc(272px + 10ch) 1fr;
   align-items: stretch;
   gap: 18px;
   padding: 18px;
