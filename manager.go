@@ -125,13 +125,13 @@ func NewManager(cfg *Config) *Manager {
 		state:  StateIdle,
 		log:    NewLogBuffer(cfg.LogLines),
 		client: &http.Client{Timeout: 10 * time.Second},
-		stats:  newStatsRegistry(),
+		stats:  newStatsRegistryAt(statsFilePath(cfg.Path())),
 	}
 }
 
 // recordUsage adds one completed request's measured token work to a model.
 // The model name, not the engine instance, is the key: the same model keeps
-// its accumulated averages across engine restarts and switches.
+// its accumulated averages across engine and llm-pivot restarts.
 func (m *Manager) recordUsage(model string, sample tokenSample) {
 	m.stats.record(model, sample)
 }

@@ -3,8 +3,13 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"log"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -33,17 +38,160 @@ type modelCounters struct {
 	generationSeconds float64
 }
 
-// statsRegistry keeps the counters per model name for the life of the
-// llm-pivot process. Switching models stops and starts engines, so counters
-// cannot live on the running instance: they would reset every time the model
-// changed, which is exactly the history the page is meant to show.
+// statsRegistry keeps the counters per model name. Switching models stops and
+// starts engines, so counters cannot live on the running instance: they would
+// reset every time the model changed, which is exactly the history the page is
+// meant to show. With a path set, every update is also written to that sidecar
+// and a new process reads it back.
 type statsRegistry struct {
-	mu      sync.RWMutex
-	byModel map[string]*modelCounters
+	mu          sync.RWMutex
+	byModel     map[string]*modelCounters
+	path        string // sidecar file; empty keeps the counters in memory only
+	lastSaveErr string
 }
 
 func newStatsRegistry() *statsRegistry {
 	return &statsRegistry{byModel: map[string]*modelCounters{}}
+}
+
+// newStatsRegistryAt loads the sidecar file, when it exists, so throughput
+// history survives llm-pivot restarts. A missing file is simply an empty
+// history; an unreadable one is reported and then treated the same way.
+func newStatsRegistryAt(path string) *statsRegistry {
+	r := newStatsRegistry()
+	r.path = path
+	r.load()
+	return r
+}
+
+// statsFilePath is the sidecar next to the configuration. Keeping it tied to
+// the configuration file lets several llm-pivot configurations share a
+// directory without sharing their histories.
+func statsFilePath(configPath string) string {
+	if configPath == "" {
+		return ""
+	}
+	return configPath + ".stats.json"
+}
+
+const statsFileVersion = 1
+
+// savedModelStats is the persisted form of the additive counters. Derived
+// speeds are deliberately not stored: they are computed from the counters
+// when read, so a change in their formula applies to the old history too.
+type savedModelStats struct {
+	Requests          int64   `json:"requests"`
+	PrefillTokens     int64   `json:"prefill_tokens"`
+	PrefillSeconds    float64 `json:"prefill_seconds"`
+	GenerationTokens  int64   `json:"generation_tokens"`
+	GenerationSeconds float64 `json:"generation_seconds"`
+}
+
+type statsFile struct {
+	Version int                        `json:"version"`
+	Models  map[string]savedModelStats `json:"models"`
+}
+
+func (c *modelCounters) hasWork() bool {
+	return c.prefillTokens > 0 && c.prefillSeconds > 0 ||
+		c.generationTokens > 0 && c.generationSeconds > 0
+}
+
+func (s *statsRegistry) load() {
+	if s.path == "" {
+		return
+	}
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("statistics: cannot read %s: %v", s.path, err)
+		}
+		return
+	}
+	var file statsFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		log.Printf("statistics: ignoring unreadable %s: %v", s.path, err)
+		return
+	}
+	for model, saved := range file.Models {
+		if model == "" || saved.Requests <= 0 ||
+			saved.PrefillTokens < 0 || saved.PrefillSeconds < 0 ||
+			saved.GenerationTokens < 0 || saved.GenerationSeconds < 0 {
+			continue
+		}
+		c := &modelCounters{
+			requests:          saved.Requests,
+			prefillTokens:     saved.PrefillTokens,
+			prefillSeconds:    saved.PrefillSeconds,
+			generationTokens:  saved.GenerationTokens,
+			generationSeconds: saved.GenerationSeconds,
+		}
+		if c.hasWork() {
+			s.byModel[model] = c
+		}
+	}
+}
+
+// saveLocked writes the additive counters atomically. It must be called with
+// s.mu held, which also orders concurrent saves so an older snapshot cannot
+// overwrite a newer one.
+func (s *statsRegistry) saveLocked() {
+	if s.path == "" {
+		return
+	}
+	file := statsFile{
+		Version: statsFileVersion,
+		Models:  make(map[string]savedModelStats, len(s.byModel)),
+	}
+	for model, c := range s.byModel {
+		if !c.hasWork() {
+			continue
+		}
+		file.Models[model] = savedModelStats{
+			Requests:          c.requests,
+			PrefillTokens:     c.prefillTokens,
+			PrefillSeconds:    c.prefillSeconds,
+			GenerationTokens:  c.generationTokens,
+			GenerationSeconds: c.generationSeconds,
+		}
+	}
+	data, err := json.MarshalIndent(file, "", "  ")
+	if err == nil {
+		data = append(data, '\n')
+		err = writeStatsFile(s.path, data)
+	}
+	if err != nil {
+		msg := fmt.Sprintf("cannot write %s: %v", s.path, err)
+		if msg != s.lastSaveErr {
+			s.lastSaveErr = msg
+			log.Printf("statistics: %s", msg)
+		}
+		return
+	}
+	s.lastSaveErr = ""
+}
+
+func writeStatsFile(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".stats-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // tokenSample is one completed request's measured work. Either side may be
@@ -81,6 +229,7 @@ func (s *statsRegistry) record(model string, sample tokenSample) {
 		c.generationTokens += sample.generationTokens
 		c.generationSeconds += sample.generationSeconds
 	}
+	s.saveLocked()
 }
 
 // snapshot returns a copy ready for the JSON API. Speeds are derived here so
@@ -110,8 +259,12 @@ func (s *statsRegistry) snapshot() map[string]ModelStats {
 
 func (s *statsRegistry) forget(model string) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.byModel[model]; !ok {
+		return
+	}
 	delete(s.byModel, model)
-	s.mu.Unlock()
+	s.saveLocked()
 }
 
 func (s *statsRegistry) rename(from, to string) {
@@ -134,6 +287,7 @@ func (s *statsRegistry) rename(from, to string) {
 		s.byModel[to] = c
 	}
 	delete(s.byModel, from)
+	s.saveLocked()
 }
 
 // engineUsage and engineTimings cover the usage and timing fields of the

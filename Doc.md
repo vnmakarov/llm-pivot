@@ -226,9 +226,11 @@ with the number of measured requests. The averages cover all completed
 requests llm-pivot routed to that model, from both OpenAI and Anthropic
 clients, streaming or not. They are accumulated per model name and survive
 engine stops, restarts and switches: the card of a stopped model still shows
-its history. Deleting a model clears its counters, renaming it carries them
-over, and restarting llm-pivot starts them from zero. **Clear stats** on a
-model page resets that model alone; its engine keeps running. The same speeds
+its history. Deleting a model clears its counters and renaming it carries them
+over. llm-pivot stores the counters beside the configuration file, in
+`<config>.stats.json`, and restores them on the next start; clearing them
+removes them from that file too. **Clear stats** on a model page resets that
+model alone; its engine keeps running. The same speeds
 appear compactly beside the model name in the left pane, prefill first:
 `400/30` means 400 tok/s prefill and 30 tok/s generation.
 

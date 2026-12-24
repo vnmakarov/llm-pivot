@@ -3,6 +3,8 @@ package main
 import (
 	"io"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -181,4 +183,60 @@ func TestSSETimingsWinOverWallClock(t *testing.T) {
 	sample := parseSSESample(strings.NewReader(body), started)
 	near(t, "prefill seconds", sample.prefillSeconds, 0.08)
 	near(t, "generation seconds", sample.generationSeconds, 0.2)
+}
+
+func TestModelStatsSurviveRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg := &Config{
+		LogLines: DefaultLogLines,
+		path:     path,
+		Engines:  []*Engine{{Name: "fake", Models: []*Model{{Name: "alpha"}, {Name: "beta"}}}},
+	}
+	mgr := NewManager(cfg)
+	mgr.recordUsage("alpha", tokenSample{prefillTokens: 100, prefillSeconds: 2,
+		generationTokens: 10, generationSeconds: 1})
+	mgr.recordUsage("beta", tokenSample{prefillTokens: 50, prefillSeconds: 1,
+		generationTokens: 5, generationSeconds: 0.5})
+
+	info, err := os.Stat(statsFilePath(path))
+	if err != nil {
+		t.Fatalf("statistics file was not written: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("statistics file mode = %o, want 600", got)
+	}
+
+	restarted := NewManager(cfg)
+	stats := restarted.Stats()
+	if a := stats["alpha"]; a.Requests != 1 || a.PrefillTokens != 100 || a.GenerationTokens != 10 {
+		t.Fatalf("alpha after restart = %+v", a)
+	}
+	if b := stats["beta"]; b.Requests != 1 || b.PrefillTokens != 50 {
+		t.Fatalf("beta after restart = %+v", b)
+	}
+
+	// Clearing is persisted too: the next process must not bring the model
+	// back from the file.
+	if err := restarted.ClearStats("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	third := NewManager(cfg)
+	stats = third.Stats()
+	if _, ok := stats["alpha"]; ok {
+		t.Fatalf("cleared alpha came back after restart: %+v", stats["alpha"])
+	}
+	if stats["beta"].Requests != 1 {
+		t.Fatalf("clearing alpha disturbed beta on disk: %+v", stats["beta"])
+	}
+}
+
+func TestUnreadableStatsFileStartsEmpty(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml.stats.json")
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := newStatsRegistryAt(path)
+	if len(r.snapshot()) != 0 {
+		t.Fatalf("unreadable statistics loaded as %+v", r.snapshot())
+	}
 }
