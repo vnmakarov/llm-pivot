@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -141,7 +142,14 @@ func TestHelperEngine(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Received-Host", r.Host)
 		w.Header().Set("X-Received-Forwarded-Host", r.Header.Get("X-Forwarded-Host"))
-		fmt.Fprintf(w, `{"served_by":%q,"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"echo":%s}`, tag, string(body))
+		// ?stats=1 answers with the same usage and llama.cpp timings a real
+		// engine reports, so the statistics path can be exercised end to end.
+		extra := ""
+		if r.URL.Query().Get("stats") == "1" {
+			extra = `,"usage":{"prompt_tokens":9,"completion_tokens":4},` +
+				`"timings":{"prompt_n":9,"prompt_ms":90,"predicted_n":4,"predicted_ms":200}`
+		}
+		fmt.Fprintf(w, `{"served_by":%q,"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]%s,"echo":%s}`, tag, extra, string(body))
 	})
 	// llama.cpp's native prompt renderer and tokenizer, which count_tokens
 	// prefers. Without them an engine must still answer, by estimate.
@@ -585,6 +593,109 @@ func TestRouterSwitchesModelOnRequest(t *testing.T) {
 	echo := ask("beta")["echo"].(map[string]any)
 	if echo["model"] != "beta" {
 		t.Errorf("forwarded body lost the model field: %v", echo)
+	}
+}
+
+// Statistics accumulate across every request a model serves, whichever
+// client protocol asked, and stay separate per model. They must also be
+// visible through the monitor state, not only inside the router.
+func TestRouterAccumulatesModelThroughput(t *testing.T) {
+	mgr := testManager(t, []*Model{{Name: "alpha"}, {Name: "beta"}}, nil)
+	srv := httptest.NewServer(NewRouter(mgr))
+	defer srv.Close()
+
+	ask := func(model string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"model":%q,"messages":[]}`, model)
+		r, err := http.Post(srv.URL+"/v1/chat/completions?stats=1", "application/json",
+			strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if r.StatusCode != 200 {
+			t.Fatalf("%s: status %d: %s", model, r.StatusCode, raw)
+		}
+	}
+	ask("alpha")
+	ask("alpha")
+	ask("beta")
+
+	// Recording finishes on the server side as the response body closes, so
+	// give that close a moment before reading the counters.
+	deadline := time.Now().Add(3 * time.Second)
+	var stats map[string]ModelStats
+	for time.Now().Before(deadline) {
+		stats = mgr.Stats()
+		if stats["alpha"].Requests == 2 && stats["beta"].Requests == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	alpha, beta := stats["alpha"], stats["beta"]
+	if alpha.Requests != 2 || alpha.PrefillTokens != 18 || alpha.GenerationTokens != 8 {
+		t.Fatalf("alpha counters = %+v", alpha)
+	}
+	if beta.Requests != 1 || beta.PrefillTokens != 9 || beta.GenerationTokens != 4 {
+		t.Fatalf("beta counters = %+v", beta)
+	}
+	// Both responses report the same timings, so the accumulated average
+	// keeps the engine's rates rather than drifting per request.
+	if math.Abs(alpha.PrefillTokensPerSecond-100) > 1e-6 ||
+		math.Abs(alpha.GenerationTokensPerSecond-20) > 1e-6 {
+		t.Fatalf("alpha speeds = %+v", alpha)
+	}
+
+	apiServer := httptest.NewServer(NewAPI(mgr, func(string, int, int) {}))
+	defer apiServer.Close()
+	resp, err := http.Get(apiServer.URL + "/api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var state StateResponse
+	if err := json.NewDecoder(resp.Body).Decode(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state.Stats["alpha"].Requests != 2 || state.Stats["beta"].Requests != 1 {
+		t.Fatalf("state stats = %+v", state.Stats)
+	}
+
+	// Clearing one model's history leaves the other model's counters alone.
+	clear := func(model string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost,
+			apiServer.URL+"/api/models/"+url.PathEscape(model)+"/stats/clear",
+			strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	cleared := clear("alpha")
+	if cleared.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(cleared.Body)
+		cleared.Body.Close()
+		t.Fatalf("clear alpha: status %d: %s", cleared.StatusCode, raw)
+	}
+	cleared.Body.Close()
+	stats = mgr.Stats()
+	if _, ok := stats["alpha"]; ok {
+		t.Fatalf("alpha statistics still present after clear: %+v", stats["alpha"])
+	}
+	if stats["beta"].Requests != 1 {
+		t.Fatalf("clearing alpha disturbed beta: %+v", stats["beta"])
+	}
+	unknown := clear("ghost")
+	unknown.Body.Close()
+	if unknown.StatusCode != http.StatusNotFound {
+		t.Fatalf("clear unknown model: status %d, want 404", unknown.StatusCode)
 	}
 }
 

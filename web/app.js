@@ -12,6 +12,7 @@ const S = {
   pollTimer: null,
   banner: null,
   monitorDragged: false,
+  stats: {},
 };
 
 const $ = (id) => document.getElementById(id);
@@ -54,6 +55,7 @@ async function poll() {
     const d = await api('GET', '/api/state?since=' + S.logSeq + wantBody);
     S.cfg = d.config;
     S.status = d.status;
+    S.stats = d.stats || {};
     $('version').textContent = 'v' + d.version;
     $('config-path').textContent = d.config_path;
     if (d.log_gap) appendLines([{ seq: 0, time: '', stream: 'system', text: '… older output dropped …' }]);
@@ -614,6 +616,23 @@ function renderEngineForm(e, isNew) {
 
 /* ------------------------------------------------------------------ model */
 
+/* Per-model averages come from counters accumulated by the server over every
+   completed request for that model, so they survive engine switches. */
+function modelStatsHTML(s) {
+  s = s || {};
+  const tokens = (n) => Number(n || 0).toLocaleString();
+  const speed = (v) => (v > 0 ? Number(v).toFixed(2) + ' tok/s' : '—');
+  const detail = (n, sec) => (sec > 0
+    ? `${tokens(n)} tokens in ${Number(sec).toFixed(2)} s`
+    : '');
+  return `
+    <div class="statline">
+      <span><b>Generation avg</b><span class="v" title="${esc(detail(s.generation_tokens, s.generation_seconds))}">${esc(speed(s.generation_tokens_per_second))}</span></span>
+      <span><b>Prefill avg</b><span class="v" title="${esc(detail(s.prefill_tokens, s.prefill_seconds))}">${esc(speed(s.prefill_tokens_per_second))}</span></span>
+      <span><b>Requests</b><span class="v">${esc(tokens(s.requests))}</span></span>
+    </div>`;
+}
+
 function renderModelForm(engineName, m) {
   const isNew = !m;
   const d = m || { name: '', options: '' };
@@ -665,11 +684,13 @@ function refreshModelControls() {
   // own) - the failed model gets the error banner below instead.
   const isCurrent = !isNew && st.state !== 'failed' && stateSubject(st).model === name;
   const busy = st.state === 'starting' || st.state === 'stopping';
+  const stats = isNew ? null : (S.stats || {})[name];
 
   const statusBox = $('model-status');
   if (statusBox) {
+    let html = '';
     if (isCurrent) {
-      statusBox.innerHTML = `
+      html += `
         <div class="statline">
           <span><b>State</b><span class="${lightClass(st.state)}"
                 style="display:inline-block;vertical-align:middle;margin-right:6px"></span>
@@ -682,10 +703,12 @@ function refreshModelControls() {
     } else if (st.state === 'failed' && st.last_error && st.failed_model === name) {
       // The dead engine is no longer st.model, so the card is keyed on the
       // failure itself: only the model whose engine broke shows this banner.
-      statusBox.innerHTML = `<div class="banner error">${esc(st.last_error)}</div>`;
-    } else {
-      statusBox.innerHTML = '';
+      html += `<div class="banner error">${esc(st.last_error)}</div>`;
     }
+    // Older work stays visible even while this model is stopped or another
+    // model is running: the averages are about the model, not the process.
+    if (!isNew) html += modelStatsHTML(stats);
+    statusBox.innerHTML = html;
   }
 
   let h = '';
@@ -698,6 +721,8 @@ function refreshModelControls() {
       h += `<button class="btn green" id="m-start"${busy ? ' disabled' : ''}>Start</button>`;
     }
     h += `<button class="btn" id="m-copy">Copy model</button>`;
+    h += `<button class="btn" id="m-clear-stats"${stats && stats.requests ? '' : ' disabled'}
+             title="Clear accumulated generation and prefill statistics">Clear stats</button>`;
     h += `<div class="spacer"></div><button class="btn danger" id="m-delete">Delete model</button>`;
   }
   box.innerHTML = h;
@@ -730,6 +755,16 @@ function refreshModelControls() {
         toast(`Copied to ${copy}`, 'ok');
         await poll();
         select({ kind: 'model', engine: s.engine, model: copy });
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+    };
+    $('m-clear-stats').onclick = async () => {
+      if (!confirm(`Clear accumulated statistics for "${name}"?`)) return;
+      try {
+        await api('POST', `/api/models/${encodeURIComponent(name)}/stats/clear`, {});
+        toast('Statistics cleared', 'ok');
+        await poll();
       } catch (e) {
         toast(e.message, 'error');
       }

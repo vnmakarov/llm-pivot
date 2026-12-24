@@ -19,14 +19,15 @@ var webFS embed.FS
 
 // StateResponse is everything the monitor page needs for one refresh.
 type StateResponse struct {
-	Config     *Config   `json:"config"`
-	Status     Status    `json:"status"`
-	Log        []LogLine `json:"log"`
-	LogSeq     uint64    `json:"log_seq"`
-	LogGap     bool      `json:"log_gap"`
-	ConfigPath string    `json:"config_path"`
-	Version    string    `json:"version"`
-	Now        string    `json:"now"`
+	Config     *Config               `json:"config"`
+	Status     Status                `json:"status"`
+	Log        []LogLine             `json:"log"`
+	LogSeq     uint64                `json:"log_seq"`
+	LogGap     bool                  `json:"log_gap"`
+	Stats      map[string]ModelStats `json:"stats"`
+	ConfigPath string                `json:"config_path"`
+	Version    string                `json:"version"`
+	Now        string                `json:"now"`
 }
 
 // API serves the monitor page and its REST endpoints.
@@ -71,6 +72,7 @@ func NewAPI(mgr *Manager, rebind func(string, int, int)) http.Handler {
 	mux.HandleFunc("DELETE /api/engines/{engine}", a.deleteEngine)
 	mux.HandleFunc("POST /api/engines/{engine}/move", a.moveEngine)
 	mux.HandleFunc("POST /api/models", a.saveModel)
+	mux.HandleFunc("POST /api/models/{model}/stats/clear", a.clearStats)
 	mux.HandleFunc("DELETE /api/engines/{engine}/models/{model}", a.deleteModel)
 	mux.HandleFunc("POST /api/engines/{engine}/models/{model}/move", a.moveModel)
 	mux.HandleFunc("POST /api/control", a.control)
@@ -222,6 +224,7 @@ func (a *API) state(w http.ResponseWriter, r *http.Request) {
 		Log:        lines,
 		LogSeq:     seq,
 		LogGap:     gap,
+		Stats:      a.mgr.Stats(),
 		ConfigPath: cfg.Path(),
 		Version:    Version,
 		Now:        time.Now().Format("15:04:05"),
@@ -329,6 +332,15 @@ func (a *API) moveEngine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (a *API) clearStats(w http.ResponseWriter, r *http.Request) {
+	model := r.PathValue("model")
+	if err := a.mgr.ClearStats(model); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stats": a.mgr.Stats()})
 }
 
 func (a *API) moveModel(w http.ResponseWriter, r *http.Request) {

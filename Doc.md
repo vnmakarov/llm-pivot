@@ -219,6 +219,27 @@ Click **Add model** under an engine:
 The **Effective command line** box shows the command after merging the saved
 engine and model options.
 
+### Model throughput
+
+A model page shows **Generation avg** and **Prefill avg** in tokens per second,
+with the number of measured requests. The averages cover all completed
+requests llm-pivot routed to that model, from both OpenAI and Anthropic
+clients, streaming or not. They are accumulated per model name and survive
+engine stops, restarts and switches: the card of a stopped model still shows
+its history. Deleting a model clears its counters, renaming it carries them
+over, and restarting llm-pivot starts them from zero. **Clear stats** on a
+model page resets that model alone; its engine keeps running.
+
+A speed is total tokens divided by total time over the accumulated work, so a
+long request weighs more than a short one; it is not the mean of the
+per-request speeds. When the engine reports timing (llama.cpp's `timings`
+object, in a complete or a streaming response), that is used directly. A
+streaming response that reports only `usage` gets its split from the clock:
+time to first token is prefill, and the rest of the stream is generation. A
+complete response without engine timing contributes nothing, because prefill
+and generation cannot be separated from its total duration. Hover over a
+speed to see the total tokens and seconds behind it.
+
 ### Monitoring modes
 
 | `monitor:`          | The right pane shows                                | Use when                                   |
@@ -717,6 +738,7 @@ directly.
 | `DELETE /api/engines/{engine}`                | removes the engine and its models                          |
 | `POST /api/engines/{engine}/move`             | `{"direction":"up"\|"down"}`                               |
 | `POST /api/models`                            | `{engine, original, name, options}`                        |
+| `POST /api/models/{model}/stats/clear`        | clears that model's throughput history                     |
 | `DELETE /api/engines/{engine}/models/{model}` |                                                            |
 | `POST /api/engines/{engine}/models/{model}/move` | `{"direction":"up"\|"down"}`                            |
 | `POST /api/control`                           | `{"action":"start"\|"stop"\|"restart","model":"<name>"}`   |
@@ -734,7 +756,9 @@ updating or renaming. Configuration edits return `notes`, `ports_moved`,
 
 `/api/state` also returns `log_seq` and `log_gap`. Use `log_seq` as the next
 `since` value; `log_gap` means older requested lines were cleared or dropped
-from the buffer.
+from the buffer. Its `stats` object maps each model name to the accumulated
+`requests`, `prefill_tokens`, `prefill_seconds`, `prefill_tokens_per_second`,
+`generation_tokens`, `generation_seconds` and `generation_tokens_per_second`.
 
 The monitor supports links to individual forms: `#settings`, `#engine/<name>`,
 `#model/<engine>/<model>`.

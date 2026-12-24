@@ -563,6 +563,9 @@ func (rt *Router) retryAnthropicEffort(req *http.Request, resp *http.Response, t
 }
 
 func (rt *Router) anthropicMessages(w http.ResponseWriter, r *http.Request, target routeTarget, in anthropicRequest) {
+	if target.started.IsZero() {
+		target.started = time.Now()
+	}
 	req := r.Clone(r.Context())
 	req.URL.Scheme = "http"
 	req.URL.Host = fmt.Sprintf("%s:%d", engineHost, target.port)
@@ -623,6 +626,10 @@ func (rt *Router) anthropicMessages(w http.ResponseWriter, r *http.Request, targ
 		writeAnthropicError(w, resp.StatusCode, msg, kind)
 		return
 	}
+	// Measure the engine's own reply before translating it. The pipeline does
+	// not change usage or llama.cpp timings, so both client protocols feed the
+	// same per-model counters.
+	rt.observeResponse(target, resp)
 	if in.Stream {
 		streamAnthropic(w, resp.Body, in.Model)
 		return

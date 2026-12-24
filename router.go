@@ -42,9 +42,10 @@ type targetCtxKey struct{}
 
 // routeTarget is the engine a single request was aimed at.
 type routeTarget struct {
-	engine string
-	model  string
-	port   int
+	engine  string
+	model   string
+	port    int
+	started time.Time // when this request first left for the engine
 }
 
 func (t routeTarget) String() string {
@@ -75,11 +76,18 @@ func NewRouter(mgr *Manager) *Router {
 			if key := rt.engineKey(t.engine); key != "" {
 				pr.Out.Header.Set("Authorization", "Bearer "+key)
 			}
+			// The response observer needs the body in the clear. An engine on
+			// loopback has nothing to gain from compressing it, and streaming
+			// flushes stay immediate.
+			pr.Out.Header.Set("Accept-Encoding", "identity")
 			pr.SetXForwarded()
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			t, _ := resp.Request.Context().Value(targetCtxKey{}).(routeTarget)
 			resp.Header.Set(HeaderUpstream, t.String())
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				rt.observeResponse(t, resp)
+			}
 			// Make the engine's own rejections visible on the monitor page.
 			// Without this a 404 from the engine looks identical to a 404
 			// from llm-pivot to anyone reading the page.
@@ -305,11 +313,25 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rt.anthropicCountTokens(w, r, target)
 		return
 	}
+	target.started = time.Now()
 	if anthropic {
 		rt.anthropicMessages(w, r, target, anthropicIn)
 		return
 	}
 	rt.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), targetCtxKey{}, target)))
+}
+
+// observeResponse measures a successful generation response without changing
+// it: the body is relayed untouched while usage and timings are parsed as it
+// streams past. Only the model name is kept as the statistics key.
+func (rt *Router) observeResponse(t routeTarget, resp *http.Response) {
+	started := t.started
+	if started.IsZero() {
+		started = time.Now()
+	}
+	model := t.model
+	resp.Body = newObservedBody(resp.Body, resp.Header.Get("Content-Type"), started,
+		func(sample tokenSample) { rt.mgr.recordUsage(model, sample) })
 }
 
 // requestedModel finds the model a request asks for, looking at the JSON body

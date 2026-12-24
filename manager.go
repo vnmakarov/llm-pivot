@@ -116,6 +116,7 @@ type Manager struct {
 
 	log    *LogBuffer
 	client *http.Client
+	stats  *statsRegistry
 }
 
 func NewManager(cfg *Config) *Manager {
@@ -124,7 +125,31 @@ func NewManager(cfg *Config) *Manager {
 		state:  StateIdle,
 		log:    NewLogBuffer(cfg.LogLines),
 		client: &http.Client{Timeout: 10 * time.Second},
+		stats:  newStatsRegistry(),
 	}
+}
+
+// recordUsage adds one completed request's measured token work to a model.
+// The model name, not the engine instance, is the key: the same model keeps
+// its accumulated averages across engine restarts and switches.
+func (m *Manager) recordUsage(model string, sample tokenSample) {
+	m.stats.record(model, sample)
+}
+
+// Stats returns the accumulated throughput for every model llm-pivot has
+// measured, keyed by model name.
+func (m *Manager) Stats() map[string]ModelStats {
+	return m.stats.snapshot()
+}
+
+// ClearStats resets the accumulated throughput of one configured model. The
+// model itself keeps running; only its history is discarded.
+func (m *Manager) ClearStats(model string) error {
+	if eng, _ := m.Config().FindModel(model); eng == nil {
+		return fmt.Errorf("unknown model %q", model)
+	}
+	m.stats.forget(model)
+	return nil
 }
 
 // Log exposes the shared output buffer.

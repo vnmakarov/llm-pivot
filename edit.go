@@ -283,6 +283,13 @@ func (m *Manager) DeleteEngine(name string) (*EditResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The models went away with their engine, so their accumulated averages
+	// go too; otherwise a later model reusing the name would inherit them.
+	if gone := old.Engine(name); gone != nil {
+		for _, mdl := range gone.Models {
+			m.stats.forget(mdl.Name)
+		}
+	}
 	res := &EditResult{MonitorPort: next.MonitorPort, RouterPort: next.RouterPort, EmbedPort: next.EmbedPort}
 	res.Notes = append(res.Notes, m.stopIfStale(old, next)...)
 	return res, nil
@@ -329,6 +336,11 @@ func (m *Manager) SaveModel(in ModelInput) (*EditResult, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	// History belongs to the model name the page shows. A rename carries the
+	// counters over; creating a model starts them empty.
+	if in.Original != "" && in.Original != in.Name {
+		m.stats.rename(in.Original, in.Name)
 	}
 	res := &EditResult{MonitorPort: next.MonitorPort, RouterPort: next.RouterPort, EmbedPort: next.EmbedPort}
 	res.Notes = append(res.Notes, m.stopIfStale(old, next)...)
@@ -435,6 +447,7 @@ func (m *Manager) DeleteModel(engine, model string) (*EditResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	m.stats.forget(model)
 	res := &EditResult{MonitorPort: next.MonitorPort, RouterPort: next.RouterPort, EmbedPort: next.EmbedPort}
 	res.Notes = append(res.Notes, m.stopIfStale(old, next)...)
 	return res, nil

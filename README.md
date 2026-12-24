@@ -3,6 +3,7 @@
 llm-pivot runs local LLM engines such as llama.cpp, strata, splash, maya, and ninfer. It
 routes OpenAI- or Anthropic-compatible requests to the engine configured for
 each model and provides a web page for engine settings, controls and output.
+The model page also shows accumulated generation and prefill token speeds.
 
 Two ports:
 
