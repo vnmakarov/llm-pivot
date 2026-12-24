@@ -136,6 +136,19 @@ function modelLight(name) {
   return stateSubject(st).model === name ? lightClass(st.state) : 'light';
 }
 
+// Compact throughput for a model row: prefill speed first, then generation,
+// both rounded to whole tokens per second. Models with no measured work show
+// nothing rather than a permanent pair of dashes.
+function modelSpeed(name) {
+  const s = (S.stats || {})[name];
+  if (!s || !s.requests) return '';
+  const rate = (v) => (v > 0 ? String(Math.round(v)) : '—');
+  const title = `Prefill ${Number(s.prefill_tokens_per_second || 0).toFixed(2)} tok/s · ` +
+    `generation ${Number(s.generation_tokens_per_second || 0).toFixed(2)} tok/s`;
+  return `<span class="side-sub model-speed" title="${esc(title)}">` +
+    `${esc(rate(s.prefill_tokens_per_second))}/${esc(rate(s.generation_tokens_per_second))}</span>`;
+}
+
 /* Arrows for one row. An empty model name moves the engine itself. The ends
    of a list are disabled rather than hidden, so rows stay the same width. */
 function moveButtons(engine, model, i, n) {
@@ -164,7 +177,7 @@ function renderTree() {
   const c = S.cfg;
   if (!c) return;
   const st = S.status || {};
-  const sig = JSON.stringify([c.engines, stateSubject(st).model, st.state, S.sel]);
+  const sig = JSON.stringify([c.engines, stateSubject(st).model, st.state, S.sel, S.stats]);
   if (sig === S.treeSig) return;
   S.treeSig = sig;
 
@@ -194,6 +207,7 @@ function renderTree() {
                       data-engine="${esc(e.name)}" data-model="${esc(m.name)}">
                 <span class="${modelLight(m.name)}"></span>
                 <span class="side-label">${esc(m.name)}</span>
+                ${modelSpeed(m.name)}
               </button>
               ${moveButtons(e.name, m.name, mi, models.length)}
             </div>`;

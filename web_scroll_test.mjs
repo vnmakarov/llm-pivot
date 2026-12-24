@@ -133,6 +133,18 @@ check('an only child cannot move at all', rows(/data-model="b1" disabled/g), 2);
 check('the restructured add-model row is still selectable',
   /class="side-main" data-kind="new-model"/.test(tree), true);
 
+// A model row shows its accumulated speeds as prefill/generation, and only
+// models that have measured work carry the extra field.
+run(`S.stats = { a1: { requests: 2, prefill_tokens_per_second: 400.4,
+                       generation_tokens_per_second: 30.4 } };
+     S.treeSig = ''; renderTree()`);
+const treeStats = byId.tree.innerHTML;
+check('a model row shows prefill/generation speeds',
+  /class="side-sub model-speed"[^>]*>400\/30</.test(treeStats), true);
+check('only models with statistics show a speed',
+  (treeStats.match(/class="side-sub model-speed"/g) || []).length, 1);
+run('S.stats = {}');
+
 // An arrow asks the server to move that one row, naming it in the path.
 const sent = [];
 ctx.fetch = (path, opt) => {
